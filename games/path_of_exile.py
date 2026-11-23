@@ -7,8 +7,7 @@ ctx = Context()
 ctx.matches = r"""
 app: PathOfExileSteam.exe
 """
-ctx.tags = ["user.game"]
-ctx.tags = ["user.voice_buttons"]
+ctx.tags = ["user.game", "user.voice_buttons"]
 
 # Methods to press buttons in a list in sequence with a small delay between them
 

@@ -48,6 +48,7 @@ Using voice phrases to push buttons on the virtual controller.
 * Need the ability to add physical devices to be used by the virtual controller automatically
   Perhaps with a GUI where you press buttons on the device to help select it
 * Add an auto-calibration to find joystick centers
+* Add an auto-reconnect if a controller is not plugged in or unplugged while running
 * Use packetNumber to determine if physical state has not changed instead of comparing objects
 * Fix Joy-Con's, or maybe get rid of them and rely on something like DS4Windows to turn them
   into something easier.
