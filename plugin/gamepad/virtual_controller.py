@@ -26,6 +26,7 @@ KNOWN_DEVICES = {
     "razer_wolverine_ultimate": (0x1532, 0x0a14),
     "mad_catz_sfiv_fightstick": (0x0738, 0x4718),
     "navigation_controller_dshidmini": (0x045e, 0x02ff),
+    "xbox_adaptive_joystick": (0x045e, 0x0b1a),
 }
 
 razer_stick_calibration = CalibrateSticks({
@@ -40,9 +41,7 @@ dpad_to_left_stick = Remap({
 add_controller(GameInputController(KNOWN_DEVICES["razer_wolverine_ultimate"]),
     calibration=razer_stick_calibration,
 )
-add_controller(GameInputController(KNOWN_DEVICES["navigation_controller_dshidmini"]),
-    remap=Remap({Button.A: Button.BACK}),
-)
+add_controller(GameInputController(KNOWN_DEVICES["xbox_adaptive_joystick"]))
 
 #add_controller(XInputController(1),
 #    calibration=razer_stick_calibration,

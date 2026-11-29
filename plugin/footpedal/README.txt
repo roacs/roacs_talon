@@ -13,3 +13,14 @@ Olympus FTSW tool to set the pedals to the right keys.  The settings can't be do
 tool GUI.
 
 Footpedal actions do nothing by default and should be overriden in Context.
+
+PedalTracker in pedal_tracker.py can be used to track information about pedals (e.g. held state).
+Decorate the contextual override to use:
+  pedal_tracker = PedalTracker()
+  ...
+  @pedal_tracker.track
+  def footpedal_id_down()
+
+Footpedal function action names must match the format:
+  - footpedal_<id>_down
+  - footpedal_<id>_up
