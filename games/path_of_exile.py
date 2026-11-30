@@ -1,10 +1,14 @@
 from talon import Module, Context, actions, cron
-from functools import wraps
 from enum import Enum, auto
-from ..plugin.gamepad.gamepad_types import Button, Trigger
-from ..plugin.footpedal.pedal_tracker import PedalTracker
-from .character_regexes import get_regex
+from itertools import cycle
+from pathlib import Path
 import random
+
+from ..plugin.gamepad.gamepad_types import Button, Trigger
+from ..plugin.screen.screen_scanner import ImageFinder, top_left
+from .character_regexes import get_regex
+
+mod = Module()
 
 ctx = Context()
 ctx.matches = r"""
@@ -12,66 +16,130 @@ app: PathOfExileSteam.exe
 """
 ctx.tags = ["user.game", "user.voice_buttons"]
 
-# Different action sets based on a pedal mode -- track held pedals to safely switch modes
-class PedalMode(Enum):
+# -----------------------------------------------------------------------------
+# Action mode -- so inputs can have behavior sets
+# -----------------------------------------------------------------------------
+
+class ActionMode(Enum):
     COMBAT = auto()
     INVENTORY = auto()
 
-pedal_mode = PedalMode.COMBAT
-pedal_tracker = PedalTracker()
+action_mode = ActionMode.COMBAT
 
-def toggle_pedal_mode():
-    global pedal_mode
+def set_action_mode(mode: ActionMode):
+    global action_mode
+    if mode != action_mode:
+        action_mode = mode
+        print(f"Path of Exile action mode: {mode.name}")
 
-    others = pedal_tracker.held_pedals - {"olympus_top"}
-    
-    if others:
-        print(f"Cannot change mode while other pedals are held: {others}")
-        return
+# Search rectangle in screen pixels, measured from the main screen's top-left corner
+SEARCH_LEFT = 256
+SEARCH_TOP = 256
+SEARCH_WIDTH = 70
+SEARCH_HEIGHT = 70
 
-    pedal_mode = PedalMode.INVENTORY if pedal_mode == PedalMode.COMBAT else PedalMode.COMBAT
-    print(f"Path of Exile pedal mode: {pedal_mode.value}")
+inventory_finder = ImageFinder(
+    Path(__file__).parent / "images" / "inventory_corner.png",
+    threshold=0.85,
+)
 
-# Methods to press buttons in a list in sequence with a small delay between them
+def inventory_search_region():
+    return top_left(SEARCH_LEFT, SEARCH_TOP, SEARCH_WIDTH, SEARCH_HEIGHT)
+
+_last_error = None
+
+def is_inventory_visible() -> bool:
+    global _last_error
+    try:
+        match = inventory_finder.find_on_screen(inventory_search_region())
+        _last_error = None
+    except Exception as e:
+        # Log each distinct error once instead of twice a second.
+        if repr(e) != _last_error:
+            _last_error = repr(e)
+            print(f"inventory watcher: {e!r}")
+        return False
+    return match is not None
+
+scan_job = cron.interval("500ms", lambda: actions.user.poe_tick())
+
+# -----------------------------------------------------------------------------
+# Pedal behaviors: each one presses, then returns the function that releases it
+# -----------------------------------------------------------------------------
 
 DELAY_TIME_MIN = 80
 DELAY_TIME_MAX = 100
 
-pedal_jobs = {}
-pedal_indices = {}
+def hold_button(button):
+    def press():
+        actions.user.controller_button_down(button)
+        return lambda: actions.user.controller_button_up(button)
+    return press
 
-def button_cycle(pedal_id, buttons):
-    index = pedal_indices.get(pedal_id, 0)
-    actions.user.controller_button_press(buttons[index])
-    pedal_indices[pedal_id] = (index + 1) % len(buttons)
+def hold_key(key):
+    def press():
+        actions.key(f"{key}:down")
+        return lambda: actions.key(f"{key}:up")
+    return press
 
+def cycle_buttons(*buttons):
+    def press():
+        sequence = cycle(buttons)
 
-def start_button_cycle(pedal_id, buttons):
-    if pedal_id in pedal_jobs:
+        def step():
+            actions.user.controller_button_press(next(sequence))
+
+        step()
+        delay = random.randint(DELAY_TIME_MIN, DELAY_TIME_MAX)
+        job = cron.interval(f"{delay}ms", step)
+        return lambda: cron.cancel(job)
+    return press
+
+def hold_eyestick():
+    actions.user.eyestick_start()
+    return lambda: actions.user.eyestick_stop()
+
+# Pedals that do the same thing in every mode
+COMMON_PEDALS = {
+    "ikkegol_dual_left": hold_button(Button.X),
+    "ikkegol_dual_right": hold_button(Button.X),
+    "ikkegol_single": hold_eyestick,
+}
+
+MODE_PEDALS = {
+    ActionMode.COMBAT: {
+        "olympus_left": hold_button(Button.BACK),
+        "olympus_center": hold_button(Button.X),
+        "olympus_right": hold_button(Button.RB),
+    },
+    ActionMode.INVENTORY: {
+        "olympus_left": cycle_buttons(Button.X, Button.DPAD_LEFT),
+        "olympus_center": hold_key("alt"),
+        "olympus_right": cycle_buttons(Button.X, Button.DPAD_RIGHT),
+    },
+}
+
+# pedal id -> release function, decided at the moment the pedal went down
+held_pedals = {}
+
+def pedal_down(pedal_id: str):
+    if pedal_id in held_pedals:
         return
+    press = COMMON_PEDALS.get(pedal_id) or MODE_PEDALS[action_mode][pedal_id]
+    held_pedals[pedal_id] = press()
 
-    index = 0
-    actions.user.controller_button_press(buttons[index])
-    pedal_indices[pedal_id] = (index + 1) % len(buttons)
+def pedal_up(pedal_id: str):
+    release = held_pedals.pop(pedal_id, None)
+    if release:
+        release()
 
-    delay = random.randint(DELAY_TIME_MIN, DELAY_TIME_MAX)
-    pedal_jobs[pedal_id] = cron.interval(
-        f"{delay}ms",
-        lambda: button_cycle(pedal_id, buttons),
-    )
+def release_all_pedals():
+    for pedal_id in list(held_pedals):
+        pedal_up(pedal_id)
 
-
-def stop_button_cycle(pedal_id):
-    job = pedal_jobs.pop(pedal_id, None)
-    if job:
-        cron.cancel(job)
-
-    pedal_indices.pop(pedal_id, None)
-
-
+# -----------------------------------------------------------------------------
 # Game specific actions
-
-mod = Module()
+# -----------------------------------------------------------------------------
 
 @mod.action_class
 class Actions:
@@ -94,11 +162,20 @@ class Actions:
         """Controller special menu"""
         actions.user.controller_button_press([Trigger.LEFT, Trigger.RIGHT, Button.A])
 
+    def poe_tick():
+        """Periodic work; this default runs when Path of Exile isn't focused"""
+        release_all_pedals()
+        set_action_mode(ActionMode.COMBAT)
 
-# Overriden Contextualized Actions
+# -----------------------------------------------------------------------------
+# Path of Exile overrides
+# -----------------------------------------------------------------------------
 
 @ctx.action_class("user")
 class Actions:
+    def poe_tick():
+        set_action_mode(ActionMode.INVENTORY if is_inventory_visible() else ActionMode.COMBAT)
+
     def talon_noise_pop():
         """Talon pop noise"""
         actions.user.controller_button_press(Button.Y)
@@ -106,15 +183,14 @@ class Actions:
     def talon_noise_hiss(active: bool):
         """Talon hiss noise"""
         print(f"poe hiss {active}")
-        #pass
 
     def parrot_noise_cluck():
         """Parrot cluck"""
-        skip()
+        pass
 
     def parrot_noise_hiss():
         """Parrot hiss"""
-        skip()
+        pass
 
     def parrot_noise_horse_click():
         """Parrot horse_click"""
@@ -128,99 +204,58 @@ class Actions:
         """Parrot whistle"""
         actions.user.controller_button_press(Button.A)
 
-
-@ctx.action_class("user")
-class Actions:
-    @pedal_tracker.track
     def footpedal_ikkegol_dual_left_down():
         """pedal down"""
-        actions.user.controller_button_down(Button.X)
+        pedal_down("ikkegol_dual_left")
 
-    @pedal_tracker.track
     def footpedal_ikkegol_dual_left_up():
         """pedal up"""
-        actions.user.controller_button_up(Button.X)
+        pedal_up("ikkegol_dual_left")
 
-    @pedal_tracker.track
     def footpedal_ikkegol_dual_right_down():
         """pedal down"""
-        actions.user.controller_button_down(Button.X)
+        pedal_down("ikkegol_dual_right")
 
-    @pedal_tracker.track
     def footpedal_ikkegol_dual_right_up():
         """pedal up"""
-        actions.user.controller_button_up(Button.X)
+        pedal_up("ikkegol_dual_right")
 
-    @pedal_tracker.track
     def footpedal_ikkegol_single_down():
         """pedal down"""
-        actions.user.eyestick_start()
+        pedal_down("ikkegol_single")
 
-    @pedal_tracker.track
     def footpedal_ikkegol_single_up():
         """pedal up"""
-        actions.user.eyestick_stop()
+        pedal_up("ikkegol_single")
 
-    @pedal_tracker.track
     def footpedal_olympus_left_down():
         """pedal down"""
-        if pedal_mode == PedalMode.INVENTORY:
-            start_button_cycle("olympus_left", [Button.X, Button.DPAD_LEFT])
+        pedal_down("olympus_left")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_down(Button.BACK)
-
-    @pedal_tracker.track
     def footpedal_olympus_left_up():
         """pedal up"""
-        if pedal_mode == PedalMode.INVENTORY:
-            stop_button_cycle("olympus_left")
+        pedal_up("olympus_left")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_up(Button.BACK)
-
-    @pedal_tracker.track
     def footpedal_olympus_center_down():
         """pedal down"""
-        if pedal_mode == PedalMode.INVENTORY:
-            actions.key("alt:down")
+        pedal_down("olympus_center")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_down(Button.X)
-
-    @pedal_tracker.track
     def footpedal_olympus_center_up():
         """pedal up"""
-        if pedal_mode == PedalMode.INVENTORY:
-            actions.key("alt:up")
+        pedal_up("olympus_center")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_up(Button.X)
-
-    @pedal_tracker.track
     def footpedal_olympus_right_down():
         """pedal down"""
-        if pedal_mode == PedalMode.INVENTORY:
-            start_button_cycle("olympus_right", [Button.X, Button.DPAD_RIGHT])
+        pedal_down("olympus_right")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_down(Button.RB)
-
-    @pedal_tracker.track
     def footpedal_olympus_right_up():
         """pedal up"""
-        if pedal_mode == PedalMode.INVENTORY:
-            stop_button_cycle("olympus_right")
+        pedal_up("olympus_right")
 
-        elif pedal_mode == PedalMode.COMBAT:
-            actions.user.controller_button_up(Button.RB)
-
-    @pedal_tracker.track
     def footpedal_olympus_top_down():
         """pedal down"""
-        toggle_pedal_mode()
+        pass
 
-    @pedal_tracker.track
     def footpedal_olympus_top_up():
-        """Top pedal released."""
+        """pedal up"""
         pass

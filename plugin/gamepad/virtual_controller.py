@@ -41,7 +41,7 @@ dpad_to_left_stick = Remap({
 add_controller(GameInputController(KNOWN_DEVICES["razer_wolverine_ultimate"]),
     calibration=razer_stick_calibration,
 )
-add_controller(GameInputController(KNOWN_DEVICES["xbox_adaptive_joystick"]))
+#add_controller(GameInputController(KNOWN_DEVICES["xbox_adaptive_joystick"]))
 
 #add_controller(XInputController(1),
 #    calibration=razer_stick_calibration,
