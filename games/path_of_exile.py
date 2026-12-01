@@ -17,7 +17,7 @@ app: PathOfExileSteam.exe
 ctx.tags = ["user.game", "user.voice_buttons"]
 
 # -----------------------------------------------------------------------------
-# Action mode -- so inputs can have behavior sets
+# Action mode -- so actions can have different behavior sets
 # -----------------------------------------------------------------------------
 
 class ActionMode(Enum):
@@ -32,34 +32,41 @@ def set_action_mode(mode: ActionMode):
         action_mode = mode
         print(f"Path of Exile action mode: {mode.name}")
 
-# Search rectangle in screen pixels, measured from the main screen's top-left corner
-SEARCH_LEFT = 256
-SEARCH_TOP = 256
-SEARCH_WIDTH = 70
-SEARCH_HEIGHT = 70
+# -----------------------------------------------------------------------------
+# Screen Scanning to set action modes
+# -----------------------------------------------------------------------------
 
-inventory_finder = ImageFinder(
-    Path(__file__).parent / "images" / "inventory_corner.png",
-    threshold=0.85,
-)
+IMAGE_DIR = Path(__file__).parent / "images"
 
-def inventory_search_region():
-    return top_left(SEARCH_LEFT, SEARCH_TOP, SEARCH_WIDTH, SEARCH_HEIGHT)
+class InventoryDetector:
+    """One image and the screen position where it's expected."""
 
-_last_error = None
+    def __init__(self, image_name: str, x: int, y: int, threshold: float = 0.85, padding: int = 10):
+        # x/y: the image's top-left corner, from the main screen's top-left corner
+        self.name = image_name
+        self.finder = ImageFinder(IMAGE_DIR / image_name, threshold=threshold)
+        self.rect = (x - padding, y - padding, self.finder.width + 2 * padding, self.finder.height + 2 * padding)
+        self._last_error = None
+
+    def is_visible(self) -> bool:
+        try:
+            match = self.finder.find_on_screen(top_left(*self.rect))
+        except Exception as e:
+            # Log each distinct error once instead of twice a second.
+            if repr(e) != self._last_error:
+                self._last_error = repr(e)
+                print(f"inventory watcher [{self.name}]: {e!r}")
+            return False
+        self._last_error = None
+        return match is not None
+
+INVENTORY_DETECTORS = [
+    InventoryDetector("inventory_corner.png", 275, 265),
+    InventoryDetector("map_activate.png", 1230, 690),
+]
 
 def is_inventory_visible() -> bool:
-    global _last_error
-    try:
-        match = inventory_finder.find_on_screen(inventory_search_region())
-        _last_error = None
-    except Exception as e:
-        # Log each distinct error once instead of twice a second.
-        if repr(e) != _last_error:
-            _last_error = repr(e)
-            print(f"inventory watcher: {e!r}")
-        return False
-    return match is not None
+    return any(detector.is_visible() for detector in INVENTORY_DETECTORS)
 
 scan_job = cron.interval("500ms", lambda: actions.user.poe_tick())
 
