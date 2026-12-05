@@ -5,7 +5,6 @@ from .gamepad_types import Button, Trigger, Stick, GamepadState, ExternalInput
 from .gamepad_translator import GamepadTranslator, CalibrateSticks, Remap, LX_NEG, LX_POS, LY_NEG, LY_POS
 from .gameinput_controller import GameInputController
 from .xinput_controller import XInputController
-from .joycon_hid_controller import JoyCon, get_device_ids
 
 
 mod = Module()
@@ -16,7 +15,17 @@ mod = Module()
 
 _controllers = []
 
-def add_controller(device, calibration=None, remap=None):
+def add_controller(factory, calibration=None, remap=None):
+    """
+    Register a physical controller.
+    Defer creation so one controller failure will not kill the module.
+    """
+    try:
+        device = factory()
+    except Exception as e:
+        print(f"virtual_controller: could not create controller: {type(e).__name__}: {e}")
+        return
+
     translator = None
     if calibration is not None or remap is not None:
         translator = GamepadTranslator(calibration=calibration, remap=remap)
@@ -38,38 +47,17 @@ dpad_to_left_stick = Remap({
     Button.DPAD_UP: LY_POS,   Button.DPAD_DOWN: LY_NEG,
 })
 
-add_controller(GameInputController(KNOWN_DEVICES["razer_wolverine_ultimate"]),
+add_controller(lambda: GameInputController(KNOWN_DEVICES["razer_wolverine_ultimate"]),
     calibration=razer_stick_calibration,
 )
-#add_controller(GameInputController(KNOWN_DEVICES["xbox_adaptive_joystick"]))
+add_controller(lambda: GameInputController(KNOWN_DEVICES["xbox_adaptive_joystick"]))
 
-#add_controller(XInputController(1),
+#add_controller(lambda: XInputController(1),
 #    calibration=razer_stick_calibration,
 #)
-#add_controller(XInputController(2),
+#add_controller(lambda: XInputController(2),
 #    remap=dpad_to_left_stick,
 #)
-
-# -----------------------------------------------------------------------------
-# Joy-Con controller(s)
-# -----------------------------------------------------------------------------
-
-_joycons = {}
-
-def check_connection():
-    """Look for new Joy-Cons and connect them."""
-    for vendor_id, product_id, serial in get_device_ids():
-        if vendor_id is not None and serial not in _joycons:
-            try:
-                joycon = JoyCon(vendor_id, product_id, serial)
-                _joycons[serial] = joycon
-                print(f"joycon [{serial}]: connected")
-
-            except Exception as e:
-                print(f"joycon [{serial}]: failed to connect: {e}")
-
-# TODO uncomment to use joycon
-#connection_job = cron.interval("2s", check_connection)
 
 # -----------------------------------------------------------------------------
 # Virtual controller
@@ -107,6 +95,22 @@ external_input = ExternalInput()
 # -----------------------------------------------------------------------------
 
 last_state = None
+_last_errors = {}
+
+def _read_physical(device, translator):
+    """One controller's state, or None if it is absent or misbehaving."""
+    try:
+        state = device.get_gamepad_state()
+        if state is not None and translator is not None:
+            state = translator(state)
+        _last_errors.pop(id(device), None)
+        return state
+    except Exception as e:
+        message = f"{type(e).__name__}: {e}"
+        if _last_errors.get(id(device)) != message:
+            _last_errors[id(device)] = message
+            print(f"virtual_controller: error reading {device!r}: {message}")
+        return None
 
 def merge_states(physical_states, external):
     """
@@ -145,18 +149,8 @@ def poll_controller():
     Poll physical controllers and merge with external input.  Update virtual controller.
     """
     global last_state
-    global _controllers, _joycons
 
-    physical_states = []
-
-    for device, translator in _controllers:
-        state = device.get_gamepad_state()
-        if state is not None and translator is not None:
-            state = translator(state)
-        physical_states.append(state)
-
-    for serial, joycon in list(_joycons.items()):
-        physical_states.append(joycon.get_gamepad_state())
+    physical_states = [_read_physical(device, translator) for device, translator in _controllers]
 
     merged_state = merge_states(physical_states, external_input.to_gamepad_state())
 
@@ -215,3 +209,14 @@ class Actions:
     def controller_left_stick_clear():
         """Return left stick control to the physical controller."""
         external_input.clear_stick(Stick.LX, Stick.LY)
+
+    def controller_rescan():
+        """Scan for physical controllers that are not connected"""
+        for device, _ in _controllers:
+            scan = getattr(device, "scan", None)
+            if scan is None:
+                continue
+            try:
+                scan()
+            except Exception as e:
+                print(f"virtual_controller: rescan failed for {device!r}: {type(e).__name__}: {e}")

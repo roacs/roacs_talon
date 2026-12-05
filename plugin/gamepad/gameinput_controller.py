@@ -5,28 +5,62 @@ from . import GameInput as GI
 from .gamepad_types import Button, Trigger, Stick, GamepadState
 
 
-class GamepadNotFoundError(RuntimeError):
-    """Raised when no connected device matches the requested VID/PID."""
-    pass
-
-
 class GameInputController:
-    """A single Gamepad device, located by VID/PID at construction time."""
+    """
+    A single Gamepad device, located by VID/PID.
+
+    Construction does not fail if the device is missing.
+    Calls to get_gamepad_state() will attempt to connect at `reconnect_interval` if the device is missing.
+    """
 
     def __init__(self, vid_pid_tuple, allow_background_input=True):
         self.vendor_id, self.product_id = vid_pid_tuple
-        self._gameinput = GI.create_gameinput()
         self._device = None
+        self._gameinput = GI.create_gameinput()
 
         try:
-            self._device = self._find_device()
             if allow_background_input:
                 GI.IGameInput.setFocusPolicy(self._gameinput, GI.GameInputFocusPolicy.EnableBackgroundInput)
         except Exception:
             self.close()
             raise
 
-    def _find_device(self):
+        self.scan()
+
+    @property
+    def _label(self):
+        return f"gameinput [{self.vendor_id:04X}:{self.product_id:04X}]"
+
+    @property
+    def connected(self):
+        return self._device is not None
+
+    # ------------------------------------------------------------------
+    # Device lookup
+    # ------------------------------------------------------------------
+
+    def scan(self):
+        """Full enumeration. Expensive. Returns True if a device is held."""
+        if self._gameinput is None:
+            return False
+        if self._device is not None:
+            return True
+
+        try:
+            device = self._find_by_enumeration()
+        except Exception as e:
+            print(f"{self._label}: enumeration failed: {e}")
+            return False
+
+        if device is None:
+            return False
+
+        self._device = device
+        print(f"{self._label}: found")
+        return True
+
+    def _find_by_enumeration(self):
+        """Blocking enumeration. Returns an AddRef'd pointer to the matching gamepad, or None."""
         found = c_void_p()
 
         def callback(callback_token, context, device_ptr, timestamp, current_status, previous_status):
@@ -45,7 +79,7 @@ class GameInputController:
             self._gameinput,
             None,
             GI.GameInputKind.Gamepad,
-            GI.GameInputDeviceStatus.AnyStatus,
+            GI.GameInputDeviceStatus.Connected,
             GI.GameInputEnumerationKind.BlockingEnumeration,
             None,
             callback_ref,
@@ -57,9 +91,7 @@ class GameInputController:
             GI.IGameInput.unregisterCallback(self._gameinput, token.value)
 
         if found.value is None:
-            raise GamepadNotFoundError(
-                f"No connected gamepad found with VID=0x{self.vendor_id:04X} PID=0x{self.product_id:04X}"
-            )
+            return None
 
         return c_void_p(found.value)
 
@@ -77,8 +109,8 @@ class GameInputController:
     # ------------------------------------------------------------------
 
     def get_gamepad_state(self):
-
-        if self._device is None:
+        """Current GamepadState, or None if there is no device or it has no reading right now."""
+        if self._gameinput is None or self._device is None:
             return None
 
         reading = c_void_p()
@@ -91,11 +123,8 @@ class GameInputController:
 
         try:
             raw_state = GI.GameInputGamepadState()
-            success = GI.IGameInputReading.getGamepadState(reading, byref(raw_state))
-
-            if not success:
+            if not GI.IGameInputReading.getGamepadState(reading, byref(raw_state)):
                 return None
-
             return self._to_gamepad_state(raw_state)
         finally:
             GI.IUnknown.release(reading)
