@@ -61,8 +61,9 @@ class InventoryDetector:
         return match is not None
 
 INVENTORY_DETECTORS = [
-    InventoryDetector("inventory_corner.png", 275, 265),
-    InventoryDetector("map_activate.png", 1230, 690),
+    InventoryDetector("inventory_bottom_line.png", 265, 1260),
+    InventoryDetector("inventory_bottom_line.png", 645, 1260),
+    InventoryDetector("atlas_filter.png", 1040, 5),
 ]
 
 def is_inventory_visible() -> bool:
