@@ -1,4 +1,4 @@
-from talon import Module, Context, actions, cron
+from talon import Module, Context, actions, cron, ui
 from enum import Enum, auto
 from itertools import cycle
 from pathlib import Path
@@ -69,7 +69,30 @@ INVENTORY_DETECTORS = [
 def is_inventory_visible() -> bool:
     return any(detector.is_visible() for detector in INVENTORY_DETECTORS)
 
-scan_job = cron.interval("500ms", lambda: actions.user.poe_tick())
+scan_job = None
+
+def scan():
+    set_action_mode(ActionMode.INVENTORY if is_inventory_visible() else ActionMode.COMBAT)
+
+def activate():
+    global scan_job
+    if scan_job is None:
+        scan_job = cron.interval("500ms", scan)
+
+def deactivate():
+    global scan_job
+    if scan_job is not None:
+        cron.cancel(scan_job)
+        scan_job = None
+    release_all_pedals()
+
+def on_app_activate(app):
+    if Path(app.exe).name.lower() == "pathofexilesteam.exe":
+        activate()
+    else:
+        deactivate()
+
+ui.register("app_activate", on_app_activate)
 
 # -----------------------------------------------------------------------------
 # Pedal behaviors: each one presses, then returns the function that releases it
@@ -170,20 +193,12 @@ class Actions:
         """Controller special menu"""
         actions.user.controller_button_press([Trigger.LEFT, Trigger.RIGHT, Button.A])
 
-    def poe_tick():
-        """Periodic work; this default runs when Path of Exile isn't focused"""
-        release_all_pedals()
-        set_action_mode(ActionMode.COMBAT)
-
 # -----------------------------------------------------------------------------
 # Path of Exile overrides
 # -----------------------------------------------------------------------------
 
 @ctx.action_class("user")
 class Actions:
-    def poe_tick():
-        set_action_mode(ActionMode.INVENTORY if is_inventory_visible() else ActionMode.COMBAT)
-
     def talon_noise_pop():
         """Talon pop noise"""
         actions.user.controller_button_press(Button.Y)
